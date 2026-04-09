@@ -1,0 +1,331 @@
+﻿<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>업무매뉴얼 법령 링크 변환기</title>
+  <style>
+    :root {
+      --bg: #f4f7f5;
+      --card: #ffffff;
+      --ink: #112218;
+      --muted: #4c6a57;
+      --line: #d7e4da;
+      --accent: #1b7f5c;
+      --accent-2: #145841;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: "Pretendard", "Noto Sans KR", "Apple SD Gothic Neo", sans-serif;
+      color: var(--ink);
+      background: radial-gradient(circle at 10% 0%, #e8f4ed 0%, var(--bg) 45%, #eef5f1 100%);
+    }
+    .wrap {
+      max-width: 1100px;
+      margin: 0 auto;
+      display: grid;
+      gap: 16px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 16px;
+      box-shadow: 0 8px 24px rgba(12, 45, 30, 0.06);
+    }
+    h1 { margin: 0 0 8px; font-size: 28px; }
+    .desc { margin: 0; color: var(--muted); }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    input[type="file"] {
+      flex: 1;
+      min-width: 260px;
+    }
+    button {
+      border: 0;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-weight: 700;
+      cursor: pointer;
+      background: var(--accent);
+      color: #fff;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .outline {
+      background: #fff;
+      color: var(--accent-2);
+      border: 1px solid var(--line);
+    }
+    .status { color: var(--muted); font-size: 14px; margin-top: 8px; }
+    .result-file {
+      border-top: 1px dashed var(--line);
+      padding-top: 12px;
+      margin-top: 12px;
+    }
+    .file-title {
+      margin: 0 0 8px;
+      font-size: 18px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 8px;
+      font-size: 14px;
+    }
+    th, td {
+      border: 1px solid var(--line);
+      padding: 8px;
+      vertical-align: top;
+      text-align: left;
+    }
+    th { background: #f3faf6; }
+    .linked-view {
+      margin-top: 10px;
+      border: 1px solid var(--line);
+      background: #fbfffd;
+      border-radius: 10px;
+      padding: 10px;
+      max-height: 360px;
+      overflow: auto;
+      line-height: 1.6;
+      white-space: normal;
+      word-break: break-word;
+    }
+    a { color: #0d5eb0; }
+  </style>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.3.136/pdf.min.mjs" type="module"></script>
+</head>
+<body>
+  <div class="wrap">
+    <section class="card">
+      <h1>업무매뉴얼 법령 링크 변환기</h1>
+      <p class="desc">매뉴얼의 법률/시행령/시행규칙/행정규칙 조문을 찾아 <code>law.go.kr</code> 링크로 변환합니다.</p>
+    </section>
+
+    <section class="card">
+      <div class="controls">
+        <input id="files" type="file" multiple accept=".txt,.docx,.pdf" />
+        <button id="analyzeBtn">분석 시작</button>
+        <button id="downloadBtn" class="outline" disabled>결과 HTML 다운로드</button>
+      </div>
+      <div id="status" class="status">파일을 선택하세요.</div>
+    </section>
+
+    <section class="card" id="results"></section>
+  </div>
+
+  <script type="module">
+    const LAW_SEARCH_URL = "https://www.law.go.kr/lsSc.do?menuId=1&subMenuId=15&query=";
+    const statusEl = document.getElementById("status");
+    const resultsEl = document.getElementById("results");
+    const downloadBtn = document.getElementById("downloadBtn");
+
+    let mergedHtml = "";
+
+    const pattern = /(?<law>(?:[가-힣A-Za-z0-9\s()·ㆍ\-]+?(?:법|법률|규정|규칙|지침|훈령|예규|고시|조례)(?:\s*시행(?:령|규칙))?)|(?:동법(?:\s*시행(?:령|규칙))?)|(?:같은\s*법(?:\s*시행(?:령|규칙))?))\s*제\s*(?<article>\d+)\s*조(?:의\s*(?<sub>\d+))?\s*(?:제\s*(?<paragraph>\d+)\s*항)?\s*(?:제\s*(?<item>\d+)\s*호)?/g;
+
+    function escapeHtml(str) {
+      return str
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+    }
+
+    function normalizeLawName(name, lastExplicitLaw) {
+      const compact = name.replace(/\s+/g, " ").trim();
+      if (compact.startsWith("동법") || compact.startsWith("같은 법")) {
+        let suffix = "";
+        if (compact.includes("시행령")) suffix = " 시행령";
+        else if (compact.includes("시행규칙")) suffix = " 시행규칙";
+
+        if (lastExplicitLaw) {
+          const base = lastExplicitLaw.replace(/\s*시행(령|규칙)$/, "").trim();
+          return `${base}${suffix}`.trim();
+        }
+      }
+      return compact;
+    }
+
+    function buildLabel(lawName, article, sub, paragraph, item) {
+      let label = `${lawName} 제${article}조`;
+      if (sub) label += `의${sub}`;
+      if (paragraph) label += ` 제${paragraph}항`;
+      if (item) label += ` 제${item}호`;
+      return label;
+    }
+
+    function buildLink(label) {
+      return LAW_SEARCH_URL + encodeURIComponent(label);
+    }
+
+    function linkifyText(text) {
+      const citations = [];
+      let lastExplicitLaw = null;
+      let result = "";
+      let lastIndex = 0;
+      pattern.lastIndex = 0;
+
+      for (const match of text.matchAll(pattern)) {
+        const { law, article, sub, paragraph, item } = match.groups;
+        const raw = match[0];
+        const start = match.index;
+        const end = start + raw.length;
+
+        result += escapeHtml(text.slice(lastIndex, start));
+
+        const normalized = normalizeLawName(law, lastExplicitLaw);
+        if (!(law.startsWith("동법") || law.startsWith("같은 법"))) {
+          lastExplicitLaw = normalized;
+        }
+
+        const label = buildLabel(normalized, article, sub, paragraph, item);
+        const link = buildLink(label);
+
+        citations.push({ raw, lawName: normalized, article: sub ? `${article}의${sub}` : article, paragraph, item, link });
+        result += `<a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(raw)}</a>`;
+        lastIndex = end;
+      }
+
+      result += escapeHtml(text.slice(lastIndex));
+      return { html: result.replace(/\n/g, "<br>\n"), citations };
+    }
+
+    async function readTxt(file) {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      const encodings = ["utf-8", "euc-kr", "windows-949"];
+      for (const enc of encodings) {
+        try {
+          return new TextDecoder(enc, { fatal: true }).decode(bytes);
+        } catch (_) {}
+      }
+      return new TextDecoder("utf-8").decode(bytes);
+    }
+
+    async function readDocx(file) {
+      if (!window.mammoth) throw new Error("DOCX 파서를 로드하지 못했습니다.");
+      const arrayBuffer = await file.arrayBuffer();
+      const { value } = await window.mammoth.extractRawText({ arrayBuffer });
+      return value || "";
+    }
+
+    async function readPdf(file) {
+      const mod = await import("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.3.136/pdf.min.mjs");
+      mod.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.3.136/pdf.worker.min.mjs";
+
+      const data = new Uint8Array(await file.arrayBuffer());
+      const task = mod.getDocument({ data });
+      const pdf = await task.promise;
+      const pages = [];
+      for (let i = 1; i <= pdf.numPages; i += 1) {
+        const page = await pdf.getPage(i);
+        const content = await page.getTextContent();
+        const text = content.items.map((it) => it.str).join(" ");
+        pages.push(text);
+      }
+      return pages.join("\n");
+    }
+
+    async function extractText(file) {
+      const name = file.name.toLowerCase();
+      if (name.endsWith(".txt")) return readTxt(file);
+      if (name.endsWith(".docx")) return readDocx(file);
+      if (name.endsWith(".pdf")) return readPdf(file);
+      throw new Error("지원 형식: .txt, .docx, .pdf");
+    }
+
+    function citationRows(citations) {
+      if (!citations.length) return "<p>인식된 조문이 없습니다.</p>";
+      const rows = citations.map((c) => {
+        const detail = [c.paragraph ? `제${c.paragraph}항` : "", c.item ? `제${c.item}호` : ""].filter(Boolean).join(" ");
+        return `
+          <tr>
+            <td>${escapeHtml(c.raw)}</td>
+            <td>${escapeHtml(c.lawName)}</td>
+            <td>제${escapeHtml(c.article)}조</td>
+            <td>${escapeHtml(detail)}</td>
+            <td><a href="${escapeHtml(c.link)}" target="_blank" rel="noopener noreferrer">열기</a></td>
+          </tr>`;
+      }).join("");
+
+      return `
+        <table>
+          <thead>
+            <tr>
+              <th>원문</th>
+              <th>법령명</th>
+              <th>조문</th>
+              <th>세부</th>
+              <th>링크</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    document.getElementById("analyzeBtn").addEventListener("click", async () => {
+      const input = document.getElementById("files");
+      const files = [...input.files];
+
+      if (!files.length) {
+        statusEl.textContent = "먼저 파일을 선택하세요.";
+        return;
+      }
+
+      statusEl.textContent = `총 ${files.length}개 파일 분석 중...`;
+      resultsEl.innerHTML = "";
+
+      const htmlBlocks = [];
+
+      for (const file of files) {
+        const section = document.createElement("div");
+        section.className = "result-file";
+        section.innerHTML = `<h3 class="file-title">파일: ${escapeHtml(file.name)}</h3>`;
+
+        try {
+          const text = await extractText(file);
+          const linked = linkifyText(text);
+
+          section.innerHTML += "<h4>추출된 조문</h4>" + citationRows(linked.citations);
+          section.innerHTML += `<h4>링크 변환 결과</h4><div class="linked-view">${linked.html}</div>`;
+
+          htmlBlocks.push(`<h2>${escapeHtml(file.name)}</h2>${linked.html}`);
+        } catch (err) {
+          section.innerHTML += `<p>파일 읽기 실패: ${escapeHtml(String(err.message || err))}</p>`;
+        }
+
+        resultsEl.appendChild(section);
+      }
+
+      mergedHtml = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>법령 링크 변환 결과</title></head><body>${htmlBlocks.join("<hr>")}</body></html>`;
+      downloadBtn.disabled = !htmlBlocks.length;
+      statusEl.textContent = "분석이 완료되었습니다.";
+    });
+
+    downloadBtn.addEventListener("click", () => {
+      if (!mergedHtml) return;
+      const blob = new Blob([mergedHtml], { type: "text/html;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "law_linked_manual.html";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(a.href);
+    });
+  </script>
+</body>
+</html>
